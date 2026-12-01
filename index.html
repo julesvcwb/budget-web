@@ -132,6 +132,7 @@ const AREA_LABELS = [
 
 let S = load();
 const $ = id => document.getElementById(id);
+const eur0 = n => n.toLocaleString('fr-FR',{style:'currency',currency:'EUR',maximumFractionDigits:0});
 const eur = n => n.toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
 const m2  = n => n.toLocaleString('fr-FR',{maximumFractionDigits:2}) + ' m²';
 const num = v => { const x = parseFloat(String(v).replace(',','.')); return isFinite(x) ? x : 0; };
@@ -170,7 +171,15 @@ function compute(){
     recipients.forEach((i,k)=>redis[i]= D*w[k]/W);
   }
   const final = base.map((b,i)=> fixed[i] ? T[i].disc : b-disc[i]+redis[i]);
-  return {room,bathArea,priv,share,base,disc,redis,final,D,commonPool,
+  // Arrondi à l'euro, en s'arrangeant pour que la somme tombe juste (méthode du plus fort reste).
+  const totalArea = Object.values(A).reduce((a,b)=>a+b,0);
+  const expected = Math.round(totalArea*ppm - (S.redis==='yes'?0:D));
+  const rounded = final.map((f,i)=> fixed[i] ? Math.round(f) : Math.floor(f));
+  let gap = expected - rounded.reduce((a,b)=>a+b,0);
+  const order = [0,1,2].filter(i=>!fixed[i]).sort((i,j)=>(final[j]-rounded[j])-(final[i]-rounded[i]));
+  const pool = order.length ? order : [0,1,2];
+  for(let k=0; gap!==0 && k<1000; k++){ const i = pool[k % pool.length]; const st = gap>0?1:-1; rounded[i]+=st; gap-=st; }
+  return {room,bathArea,priv,share,base,disc,redis,final,rounded,expected,D,commonPool,
           fixed, totalArea:Object.values(A).reduce((a,b)=>a+b,0)};
 }
 
@@ -231,11 +240,11 @@ function render(){
   AREA_LABELS.forEach(([k])=>{ const el=document.querySelector(`[data-area="${k}"]`);
     if(document.activeElement!==el) el.value = +S.areas[k].toFixed(2); });
   if(document.activeElement!==$('total')) $('total').value = S.total;
-  $('totalRent').textContent = eur(r.totalArea*S.ppm);
-  const tot = r.final.reduce((a,b)=>a+b,0);
+  $('totalRent').textContent = eur(r.totalArea*S.ppm) + ' → ' + eur0(Math.round(r.totalArea*S.ppm));
+  const tot = r.rounded.reduce((a,b)=>a+b,0);
   S.tenants.forEach((t,i)=>{
-    $('p'+i).textContent = eur(r.final[i]);
-    $('pm'+i).textContent = `${(r.final[i]/ (r.priv[i]+r.share[i]) ).toLocaleString('fr-FR',{maximumFractionDigits:2})} €/m² effectif · ${m2(r.priv[i]+r.share[i])}`;
+    $('p'+i).textContent = eur0(r.rounded[i]);
+    $('pm'+i).textContent = `${(r.rounded[i]/ (r.priv[i]+r.share[i]) ).toLocaleString('fr-FR',{maximumFractionDigits:2})} €/m² effectif · ${m2(r.priv[i]+r.share[i])}`;
     const rows = [
       ['Chambre', r.room[i], r.room[i]*S.ppm],
       r.bathArea[i] ? ['Salle(s) de bain', r.bathArea[i], r.bathArea[i]*S.ppm] : null,
@@ -249,15 +258,16 @@ function render(){
     $('dh'+i).textContent = S.tenants[i].discMode==='target' ? 'La remise se calcule toute seule pour atteindre ce loyer.'
       : S.tenants[i].discMode==='pct' ? 'En %, la remise porte sur la surface de la chambre seule.' : 'Remise en euros, montant fixe.';
     if(r.redis[i]) rows.push(`<tr><td>Part de la remise des autres</td><td class="pos">+ ${eur(r.redis[i])}</td></tr>`);
+    const adj = r.rounded[i]-r.final[i];
+    if(Math.abs(adj)>=0.005) rows.push(`<tr><td>Arrondi à l'euro</td><td>${adj>0?'+':'−'} ${eur(Math.abs(adj))}</td></tr>`);
     $('t'+i).innerHTML = rows.join('');
   });
-  $('bar').innerHTML = r.final.map((f,i)=>`<div style="width:${tot? f/tot*100:0}%;background:${COLORS[i]}"></div>`).join('');
-  $('legend').innerHTML = S.tenants.map((t,i)=>`<span><span class="dot" style="background:${COLORS[i]}"></span>${t.name} : ${tot? (r.final[i]/tot*100).toFixed(1):0} %</span>`).join('');
-  const expected = r.totalArea*S.ppm - (S.redis==='yes'?0:r.D);
-  const ok = Math.abs(tot-expected)<0.01;
-  $('check').innerHTML = `Total payé : <b>${eur(tot)}</b> ` + (ok
-    ? `<span class="ok">✓ cohérent avec le loyer attendu (${eur(expected)})</span>`
-    : `<span class="ko">⚠ écart avec le loyer attendu (${eur(expected)})</span>`);
+  $('bar').innerHTML = r.rounded.map((f,i)=>`<div style="width:${tot? f/tot*100:0}%;background:${COLORS[i]}"></div>`).join('');
+  $('legend').innerHTML = S.tenants.map((t,i)=>`<span><span class="dot" style="background:${COLORS[i]}"></span>${t.name} : ${tot? (r.rounded[i]/tot*100).toFixed(1):0} %</span>`).join('');
+  const ok = tot===r.expected;
+  $('check').innerHTML = `Total payé : <b>${eur0(tot)}</b> ` + (ok
+    ? `<span class="ok">✓ somme exacte (loyers arrondis à l'euro)</span>`
+    : `<span class="ko">⚠ écart avec le loyer attendu (${eur0(r.expected)})</span>`);
   save();
 }
 
