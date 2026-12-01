@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulateur de loyers – Colocation</title>
+<style>
+  :root{
+    --bg:#f6f5f1; --card:#fff; --ink:#1d2330; --mute:#6b7280; --line:#e5e2d9;
+    --a:#2f6f5e; --b:#c2703d; --c:#4a5fa8; --warn:#b4412e;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{--bg:#16181d; --card:#1f232b; --ink:#eceef2; --mute:#98a0ae; --line:#2f3440;
+      --a:#58b59c; --b:#e59a69; --c:#8ea2e6; --warn:#ef8a78;}
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  main{max-width:1000px;margin:0 auto;padding:24px 16px 48px}
+  h1{font-size:1.6rem;margin:0 0 4px}
+  h2{font-size:1rem;margin:0 0 12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute)}
+  .sub{color:var(--mute);margin:0 0 20px}
+  .grid{display:grid;gap:16px}
+  .two{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+  .three{grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+  label{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:8px 0;font-size:.95rem}
+  input,select{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+  input[type=number]{width:96px;text-align:right}
+  input[type=text]{width:150px}
+  select{max-width:190px}
+  .unit{color:var(--mute);margin-left:4px;font-size:.85rem}
+  .row-in{display:flex;align-items:center}
+  .total{display:flex;justify-content:space-between;border-top:1px solid var(--line);margin-top:10px;padding-top:10px;font-weight:600}
+  .price{font-size:2.4rem;font-weight:700;line-height:1.1;margin:6px 0 2px}
+  .tenant{border-top:5px solid var(--col)}
+  .tenant .price{color:var(--col)}
+  table{width:100%;border-collapse:collapse;font-size:.9rem;margin-top:8px}
+  td{padding:3px 0;border-bottom:1px dashed var(--line)}
+  td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+  .neg{color:var(--b)} .pos{color:var(--warn)}
+  .bar{display:flex;height:22px;border-radius:11px;overflow:hidden;margin:12px 0 6px;background:var(--line)}
+  .bar div{height:100%;transition:width .25s}
+  .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:.85rem;color:var(--mute)}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+  .check{font-size:.9rem;margin-top:10px}
+  .ok{color:var(--a)} .ko{color:var(--warn)}
+  button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 14px;border-radius:8px;cursor:pointer}
+  button:hover{border-color:var(--a)}
+  .actions{display:flex;gap:10px;margin-top:20px;flex-wrap:wrap}
+  .help{font-size:.8rem;color:var(--mute);margin-top:6px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Simulateur de loyers – colocation</h1>
+  <p class="sub">Modifie n'importe quelle valeur : tout se recalcule instantanément.</p>
+
+  <div class="grid two">
+    <section class="card">
+      <h2>Prix &amp; surfaces</h2>
+      <label>Prix au m²
+        <span class="row-in"><input type="number" id="ppm" step="0.01" min="0"><span class="unit">€/m²</span></span></label>
+      <div id="areas"></div>
+      <div class="total"><span>Surface totale</span><span id="totalArea"></span></div>
+      <div class="total"><span>Loyer total (avant remise)</span><span id="totalRent"></span></div>
+    </section>
+
+    <section class="card">
+      <h2>Règles de calcul</h2>
+      <label>Partage des communs
+        <select id="shareMode">
+          <option value="equal">Parts égales (÷3)</option>
+          <option value="prop">Proportionnel à la surface privée</option>
+        </select></label>
+      <label>Grande salle de bain
+        <select id="bath0"></select></label>
+      <label>Petite salle de bain
+        <select id="bath1"></select></label>
+      <label>Remise redistribuée ?
+        <select id="redis">
+          <option value="yes">Oui (loyer total inchangé)</option>
+          <option value="no">Non (le loyer total baisse)</option>
+        </select></label>
+      <label>Redistribution
+        <select id="redisMode">
+          <option value="equal">À parts égales</option>
+          <option value="prop">Au prorata du loyer</option>
+        </select></label>
+      <p class="help">La remise est répartie entre les colocataires sans remise (ou tous s'ils en ont tous une).</p>
+    </section>
+  </div>
+
+  <h2 style="margin-top:24px">Colocataires</h2>
+  <div class="grid three" id="tenants"></div>
+
+  <section class="card" style="margin-top:16px">
+    <h2>Répartition du loyer</h2>
+    <div class="bar" id="bar"></div>
+    <div class="legend" id="legend"></div>
+    <div class="check" id="check"></div>
+  </section>
+
+  <div class="actions">
+    <button id="reset">Réinitialiser (valeurs de ma note)</button>
+    <button id="copy">Copier le lien de cette simulation</button>
+  </div>
+</main>
+
+<script>
+const DEFAULTS = {
+  ppm: 18.57,
+  areas: { r0:18, r1:13, r2:13, b0:11, b1:9, shared:76 },
+  tenants: [
+    { name:'Grande chambre',  discMode:'pct', disc:0  },
+    { name:'Chambre moyenne', discMode:'pct', disc:0  },
+    { name:'Petite chambre',  discMode:'pct', disc:33 }
+  ],
+  bath: ['0', '12'],       // indices des locataires qui se partagent la salle de bain ('012' = les 3)
+  shareMode:'equal', redis:'yes', redisMode:'equal'
+};
+const COLORS = ['var(--a)','var(--b)','var(--c)'];
+const AREA_LABELS = [
+  ['r0','Chambre de « Grande chambre »'],['r1','Chambre de « Chambre moyenne »'],['r2','Chambre de « Petite chambre »'],
+  ['b0','Grande salle de bain'],['b1','Petite salle de bain'],['shared','Espaces partagés (salon, cuisine…)']
+];
+
+let S = load();
+const $ = id => document.getElementById(id);
+const eur = n => n.toLocaleString('fr-FR',{style:'currency',currency:'EUR'});
+const m2  = n => n.toLocaleString('fr-FR',{maximumFractionDigits:2}) + ' m²';
+const num = v => { const x = parseFloat(String(v).replace(',','.')); return isFinite(x) ? x : 0; };
+
+function load(){
+  try{
+    if(location.hash.length>1) return Object.assign(structuredClone(DEFAULTS), JSON.parse(decodeURIComponent(location.hash.slice(1))));
+  }catch(e){}
+  return structuredClone(DEFAULTS);
+}
+function save(){ history.replaceState(null,'','#'+encodeURIComponent(JSON.stringify(S))); }
+
+function compute(){
+  const ppm = S.ppm, A = S.areas, T = S.tenants;
+  const room = [A.r0, A.r1, A.r2];
+  const bathArea = [0,0,0];
+  const commonPool = A.shared;
+  [A.b0, A.b1].forEach((a,i)=>{
+    let ids = String(S.bath[i]); if(ids==='3') ids='012';
+    ids.split('').forEach(c=>{ bathArea[+c] += a/ids.length; });
+  });
+  const priv = room.map((r,i)=>r+bathArea[i]);
+  const privTotal = priv.reduce((a,b)=>a+b,0);
+  const share = priv.map(p => S.shareMode==='equal' ? commonPool/3 : (privTotal? commonPool*p/privTotal : 0));
+  const base = priv.map((p,i)=>(p+share[i])*ppm);
+  const disc = T.map((t,i)=> t.discMode==='pct' ? (t.disc/100)*room[i]*ppm : t.disc);
+  const D = disc.reduce((a,b)=>a+b,0);
+  let recipients = [0,1,2].filter(i=>disc[i]===0);
+  if(!recipients.length) recipients=[0,1,2];
+  const redis = [0,0,0];
+  if(S.redis==='yes' && D){
+    const w = recipients.map(i=> S.redisMode==='equal' ? 1 : base[i]);
+    const W = w.reduce((a,b)=>a+b,0)||1;
+    recipients.forEach((i,k)=>redis[i]= D*w[k]/W);
+  }
+  const final = base.map((b,i)=>b-disc[i]+redis[i]);
+  return {room,bathArea,priv,share,base,disc,redis,final,D,commonPool,
+          totalArea:Object.values(A).reduce((a,b)=>a+b,0)};
+}
+
+const BATH_IDS=['0','1','2','01','02','12','012'];
+function fillBath(){
+  const lab = id => id.split('').map(c=>S.tenants[+c].name).join(' + ') + (id.length>1 ? (id.length===3?' (les 3)':' (partagée)') : '');
+  ['bath0','bath1'].forEach((el,k)=>{
+    $(el).innerHTML = BATH_IDS.map(id=>`<option value="${id}">${lab(id)}</option>`).join('');
+    $(el).value = String(S.bath[k])==='3' ? '012' : String(S.bath[k]);
+  });
+}
+function buildStatic(){
+  $('ppm').value = S.ppm;
+  $('areas').innerHTML = AREA_LABELS.map(([k,l])=>
+    `<label>${l}<span class="row-in"><input type="number" step="0.01" min="0" data-area="${k}" value="${S.areas[k]}"><span class="unit">m²</span></span></label>`).join('');
+  $('shareMode').value=S.shareMode; $('redis').value=S.redis; $('redisMode').value=S.redisMode;
+  $('tenants').innerHTML = S.tenants.map((t,i)=>`
+    <article class="card tenant" style="--col:${COLORS[i]}">
+      <input type="text" data-name="${i}" value="${t.name}" aria-label="Nom">
+      <div class="price" id="p${i}"></div>
+      <div class="help" id="pm${i}"></div>
+      <table id="t${i}"></table>
+      <label style="margin-top:12px">Remise
+        <span class="row-in">
+          <input type="number" step="0.01" min="0" data-disc="${i}" value="${t.disc}">
+          <select data-dmode="${i}"><option value="pct">%</option><option value="eur">€</option></select>
+        </span></label>
+      <div class="help">En %, la remise porte sur la surface de la chambre seule.</div>
+    </article>`).join('');
+  S.tenants.forEach((t,i)=>document.querySelector(`[data-dmode="${i}"]`).value=t.discMode);
+  fillBath();
+}
+
+function render(){
+  const r = compute();
+  $('totalArea').textContent = m2(r.totalArea);
+  $('totalRent').textContent = eur(r.totalArea*S.ppm);
+  const tot = r.final.reduce((a,b)=>a+b,0);
+  S.tenants.forEach((t,i)=>{
+    $('p'+i).textContent = eur(r.final[i]);
+    $('pm'+i).textContent = `${(r.final[i]/ (r.priv[i]+r.share[i]) ).toLocaleString('fr-FR',{maximumFractionDigits:2})} €/m² effectif · ${m2(r.priv[i]+r.share[i])}`;
+    const rows = [
+      ['Chambre', r.room[i], r.room[i]*S.ppm],
+      r.bathArea[i] ? ['Salle(s) de bain', r.bathArea[i], r.bathArea[i]*S.ppm] : null,
+      ['Part des communs', r.share[i], r.share[i]*S.ppm]
+    ].filter(Boolean).map(([l,a,p])=>`<tr><td>${l} (${m2(a)})</td><td>${eur(p)}</td></tr>`);
+    if(r.disc[i]) rows.push(`<tr><td>Remise</td><td class="neg">− ${eur(r.disc[i])}</td></tr>`);
+    if(r.redis[i]) rows.push(`<tr><td>Part de la remise des autres</td><td class="pos">+ ${eur(r.redis[i])}</td></tr>`);
+    $('t'+i).innerHTML = rows.join('');
+  });
+  $('bar').innerHTML = r.final.map((f,i)=>`<div style="width:${tot? f/tot*100:0}%;background:${COLORS[i]}"></div>`).join('');
+  $('legend').innerHTML = S.tenants.map((t,i)=>`<span><span class="dot" style="background:${COLORS[i]}"></span>${t.name} : ${tot? (r.final[i]/tot*100).toFixed(1):0} %</span>`).join('');
+  const expected = r.totalArea*S.ppm - (S.redis==='yes'?0:r.D);
+  const ok = Math.abs(tot-expected)<0.01;
+  $('check').innerHTML = `Total payé : <b>${eur(tot)}</b> ` + (ok
+    ? `<span class="ok">✓ cohérent avec le loyer attendu (${eur(expected)})</span>`
+    : `<span class="ko">⚠ écart avec le loyer attendu (${eur(expected)})</span>`);
+  save();
+}
+
+document.addEventListener('input', e=>{
+  const t=e.target;
+  if(t.id==='ppm') S.ppm=num(t.value);
+  else if(t.dataset.area) S.areas[t.dataset.area]=num(t.value);
+  else if(t.dataset.name!==undefined){ S.tenants[t.dataset.name].name=t.value;
+    fillBath(); }
+  else if(t.dataset.disc!==undefined) S.tenants[t.dataset.disc].disc=num(t.value);
+  else if(t.dataset.dmode!==undefined) S.tenants[t.dataset.dmode].discMode=t.value;
+  else if(t.id==='shareMode') S.shareMode=t.value;
+  else if(t.id==='redis') S.redis=t.value;
+  else if(t.id==='redisMode') S.redisMode=t.value;
+  else if(t.id==='bath0') S.bath[0]=t.value;
+  else if(t.id==='bath1') S.bath[1]=t.value;
+  render();
+});
+$('reset').onclick=()=>{ S=structuredClone(DEFAULTS); buildStatic(); render(); };
+$('copy').onclick=async()=>{ try{ await navigator.clipboard.writeText(location.href); $('copy').textContent='Lien copié ✓'; setTimeout(()=>$('copy').textContent='Copier le lien de cette simulation',1800);}catch(e){ prompt('Copie ce lien :',location.href);} };
+
+buildStatic(); render();
+</script>
+</body>
+</html>
