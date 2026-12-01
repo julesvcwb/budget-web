@@ -61,7 +61,11 @@
       <label>Prix au m²
         <span class="row-in"><input type="number" id="ppm" step="0.01" min="0"><span class="unit">€/m²</span></span></label>
       <div id="areas"></div>
-      <div class="total"><span>Surface totale</span><span id="totalArea"></span></div>
+      <label style="margin-top:10px">Surface totale (imposée)
+        <span class="row-in"><input type="number" id="total" step="0.01" min="0"><span class="unit">m²</span></span></label>
+      <label>Surface qui s'ajuste automatiquement
+        <select id="balance"></select></label>
+      <p class="help">La somme des surfaces reste toujours égale à la surface totale : quand tu modifies une surface, celle-ci compense.</p>
       <div class="total"><span>Loyer total (avant remise)</span><span id="totalRent"></span></div>
     </section>
 
@@ -109,11 +113,13 @@
 <script>
 const DEFAULTS = {
   ppm: 18.57,
+  total: 140,              // surface totale imposée
+  balance: 'shared',       // surface qui s'ajuste automatiquement pour garder le total
   areas: { r0:18, r1:13, r2:13, b0:11, b1:9, shared:76 },
   tenants: [
     { name:'Grande chambre',  discMode:'pct', disc:0  },
     { name:'Chambre moyenne', discMode:'pct', disc:0  },
-    { name:'Petite chambre',  discMode:'pct', disc:33 }
+    { name:'Petite chambre',  discMode:'target', disc:775 }
   ],
   bath: ['0', '12'],       // indices des locataires qui se partagent la salle de bain ('012' = les 3)
   shareMode:'equal', redis:'yes', redisMode:'equal'
@@ -151,9 +157,11 @@ function compute(){
   const privTotal = priv.reduce((a,b)=>a+b,0);
   const share = priv.map(p => S.shareMode==='equal' ? commonPool/3 : (privTotal? commonPool*p/privTotal : 0));
   const base = priv.map((p,i)=>(p+share[i])*ppm);
-  const disc = T.map((t,i)=> t.discMode==='pct' ? (t.disc/100)*room[i]*ppm : t.disc);
+  const fixed = T.map(t=>t.discMode==='target');
+  const disc = T.map((t,i)=> t.discMode==='pct' ? (t.disc/100)*room[i]*ppm : t.discMode==='eur' ? t.disc : base[i]-t.disc);
   const D = disc.reduce((a,b)=>a+b,0);
-  let recipients = [0,1,2].filter(i=>disc[i]===0);
+  let recipients = [0,1,2].filter(i=>!fixed[i] && Math.abs(disc[i])<0.005);
+  if(!recipients.length) recipients=[0,1,2].filter(i=>!fixed[i]);
   if(!recipients.length) recipients=[0,1,2];
   const redis = [0,0,0];
   if(S.redis==='yes' && D){
@@ -161,9 +169,9 @@ function compute(){
     const W = w.reduce((a,b)=>a+b,0)||1;
     recipients.forEach((i,k)=>redis[i]= D*w[k]/W);
   }
-  const final = base.map((b,i)=>b-disc[i]+redis[i]);
+  const final = base.map((b,i)=> fixed[i] ? T[i].disc : b-disc[i]+redis[i]);
   return {room,bathArea,priv,share,base,disc,redis,final,D,commonPool,
-          totalArea:Object.values(A).reduce((a,b)=>a+b,0)};
+          fixed, totalArea:Object.values(A).reduce((a,b)=>a+b,0)};
 }
 
 const BATH_IDS=['0','1','2','01','02','12','012'];
@@ -178,6 +186,9 @@ function buildStatic(){
   $('ppm').value = S.ppm;
   $('areas').innerHTML = AREA_LABELS.map(([k,l])=>
     `<label>${l}<span class="row-in"><input type="number" step="0.01" min="0" data-area="${k}" value="${S.areas[k]}"><span class="unit">m²</span></span></label>`).join('');
+  $('total').value = S.total;
+  $('balance').innerHTML = AREA_LABELS.map(([k,l])=>`<option value="${k}">${l}</option>`).join('');
+  $('balance').value = S.balance;
   $('shareMode').value=S.shareMode; $('redis').value=S.redis; $('redisMode').value=S.redisMode;
   $('tenants').innerHTML = S.tenants.map((t,i)=>`
     <article class="card tenant" style="--col:${COLORS[i]}">
@@ -185,20 +196,34 @@ function buildStatic(){
       <div class="price" id="p${i}"></div>
       <div class="help" id="pm${i}"></div>
       <table id="t${i}"></table>
-      <label style="margin-top:12px">Remise
+      <label style="margin-top:12px"><span id="dl${i}">Remise</span>
         <span class="row-in">
-          <input type="number" step="0.01" min="0" data-disc="${i}" value="${t.disc}">
-          <select data-dmode="${i}"><option value="pct">%</option><option value="eur">€</option></select>
+          <input type="number" step="0.01" data-disc="${i}" value="${t.disc}">
+          <select data-dmode="${i}"><option value="pct">remise %</option><option value="eur">remise €</option><option value="target">loyer fixé €</option></select>
         </span></label>
-      <div class="help">En %, la remise porte sur la surface de la chambre seule.</div>
+      <div class="help" id="dh${i}"></div>
     </article>`).join('');
   S.tenants.forEach((t,i)=>document.querySelector(`[data-dmode="${i}"]`).value=t.discMode);
   fillBath();
 }
 
+// Garde la somme des surfaces égale à la surface totale.
+function enforce(edited){
+  const A=S.areas, keys=Object.keys(A);
+  if(edited===S.balance) edited=null;
+  let others = keys.filter(k=>k!==S.balance).reduce((a,k)=>a+A[k],0);
+  let bal = S.total - others;
+  if(bal<0){                       // trop grand : on plafonne la surface modifiée
+    if(edited){ A[edited] = Math.max(0, A[edited]+bal); bal = 0; }
+    else bal = 0;
+  }
+  A[S.balance] = bal;
+}
 function render(){
   const r = compute();
-  $('totalArea').textContent = m2(r.totalArea);
+  AREA_LABELS.forEach(([k])=>{ const el=document.querySelector(`[data-area="${k}"]`);
+    el.disabled = (k===S.balance); if(document.activeElement!==el) el.value = +S.areas[k].toFixed(2); });
+  if(document.activeElement!==$('total')) $('total').value = S.total;
   $('totalRent').textContent = eur(r.totalArea*S.ppm);
   const tot = r.final.reduce((a,b)=>a+b,0);
   S.tenants.forEach((t,i)=>{
@@ -209,7 +234,13 @@ function render(){
       r.bathArea[i] ? ['Salle(s) de bain', r.bathArea[i], r.bathArea[i]*S.ppm] : null,
       ['Part des communs', r.share[i], r.share[i]*S.ppm]
     ].filter(Boolean).map(([l,a,p])=>`<tr><td>${l} (${m2(a)})</td><td>${eur(p)}</td></tr>`);
-    if(r.disc[i]) rows.push(`<tr><td>Remise</td><td class="neg">− ${eur(r.disc[i])}</td></tr>`);
+    if(Math.abs(r.disc[i])>=0.005){
+      const pct = r.room[i] ? ' · '+(r.disc[i]/(r.room[i]*S.ppm)*100).toLocaleString('fr-FR',{maximumFractionDigits:1})+' % de la chambre' : '';
+      rows.push(r.disc[i]>0 ? `<tr><td>Remise${pct}</td><td class="neg">− ${eur(r.disc[i])}</td></tr>` : `<tr><td>Majoration</td><td class="pos">+ ${eur(-r.disc[i])}</td></tr>`);
+    }
+    $('dl'+i).textContent = S.tenants[i].discMode==='target' ? 'Loyer imposé' : 'Remise';
+    $('dh'+i).textContent = S.tenants[i].discMode==='target' ? 'La remise se calcule toute seule pour atteindre ce loyer.'
+      : S.tenants[i].discMode==='pct' ? 'En %, la remise porte sur la surface de la chambre seule.' : 'Remise en euros, montant fixe.';
     if(r.redis[i]) rows.push(`<tr><td>Part de la remise des autres</td><td class="pos">+ ${eur(r.redis[i])}</td></tr>`);
     $('t'+i).innerHTML = rows.join('');
   });
@@ -226,11 +257,18 @@ function render(){
 document.addEventListener('input', e=>{
   const t=e.target;
   if(t.id==='ppm') S.ppm=num(t.value);
-  else if(t.dataset.area) S.areas[t.dataset.area]=num(t.value);
+  else if(t.dataset.area){ S.areas[t.dataset.area]=num(t.value); enforce(t.dataset.area); }
+  else if(t.id==='total'){ S.total=num(t.value); enforce(null); }
+  else if(t.id==='balance'){ S.balance=t.value; enforce(null); }
   else if(t.dataset.name!==undefined){ S.tenants[t.dataset.name].name=t.value;
     fillBath(); }
   else if(t.dataset.disc!==undefined) S.tenants[t.dataset.disc].disc=num(t.value);
-  else if(t.dataset.dmode!==undefined) S.tenants[t.dataset.dmode].discMode=t.value;
+  else if(t.dataset.dmode!==undefined){
+    const i=+t.dataset.dmode, r=compute(), tt=S.tenants[i];
+    tt.discMode=t.value;
+    tt.disc = +(t.value==='target' ? r.final[i] : t.value==='eur' ? r.disc[i] : (r.room[i]? r.disc[i]/(r.room[i]*S.ppm)*100 : 0)).toFixed(2);
+    document.querySelector(`[data-disc="${i}"]`).value = tt.disc;
+  }
   else if(t.id==='shareMode') S.shareMode=t.value;
   else if(t.id==='redis') S.redis=t.value;
   else if(t.id==='redisMode') S.redisMode=t.value;
@@ -238,10 +276,10 @@ document.addEventListener('input', e=>{
   else if(t.id==='bath1') S.bath[1]=t.value;
   render();
 });
-$('reset').onclick=()=>{ S=structuredClone(DEFAULTS); buildStatic(); render(); };
+$('reset').onclick=()=>{ S=structuredClone(DEFAULTS); enforce(null); buildStatic(); render(); };
 $('copy').onclick=async()=>{ try{ await navigator.clipboard.writeText(location.href); $('copy').textContent='Lien copié ✓'; setTimeout(()=>$('copy').textContent='Copier le lien de cette simulation',1800);}catch(e){ prompt('Copie ce lien :',location.href);} };
 
-buildStatic(); render();
+enforce(null); buildStatic(); render();
 </script>
 </body>
 </html>
