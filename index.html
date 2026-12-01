@@ -63,9 +63,9 @@
       <div id="areas"></div>
       <label style="margin-top:10px">Surface totale (imposée)
         <span class="row-in"><input type="number" id="total" step="0.01" min="0"><span class="unit">m²</span></span></label>
-      <label>Surface qui s'ajuste automatiquement
+      <label>Compensation
         <select id="balance"></select></label>
-      <p class="help">La somme des surfaces reste toujours égale à la surface totale : quand tu modifies une surface, celle-ci compense.</p>
+      <p class="help">Toutes les surfaces sont modifiables, y compris les espaces partagés. La somme reste toujours égale à la surface totale : la différence est absorbée par les autres surfaces (ou par celle choisie ci-dessus).</p>
       <div class="total"><span>Loyer total (avant remise)</span><span id="totalRent"></span></div>
     </section>
 
@@ -114,7 +114,7 @@
 const DEFAULTS = {
   ppm: 18.57,
   total: 140,              // surface totale imposée
-  balance: 'shared',       // surface qui s'ajuste automatiquement pour garder le total
+  balance: 'auto',         // 'auto' = la différence est répartie sur les autres surfaces
   areas: { r0:18, r1:13, r2:13, b0:11, b1:9, shared:76 },
   tenants: [
     { name:'Grande chambre',  discMode:'pct', disc:0  },
@@ -187,7 +187,7 @@ function buildStatic(){
   $('areas').innerHTML = AREA_LABELS.map(([k,l])=>
     `<label>${l}<span class="row-in"><input type="number" step="0.01" min="0" data-area="${k}" value="${S.areas[k]}"><span class="unit">m²</span></span></label>`).join('');
   $('total').value = S.total;
-  $('balance').innerHTML = AREA_LABELS.map(([k,l])=>`<option value="${k}">${l}</option>`).join('');
+  $('balance').innerHTML = '<option value="auto">Répartie sur toutes les autres surfaces</option>' + AREA_LABELS.map(([k,l])=>`<option value="${k}">Uniquement : ${l}</option>`).join('');
   $('balance').value = S.balance;
   $('shareMode').value=S.shareMode; $('redis').value=S.redis; $('redisMode').value=S.redisMode;
   $('tenants').innerHTML = S.tenants.map((t,i)=>`
@@ -208,21 +208,28 @@ function buildStatic(){
 }
 
 // Garde la somme des surfaces égale à la surface totale.
+// La surface éditée est verrouillée ; la différence est absorbée par la surface de compensation
+// choisie, ou répartie proportionnellement sur toutes les autres.
 function enforce(edited){
-  const A=S.areas, keys=Object.keys(A);
-  if(edited===S.balance) edited=null;
-  let others = keys.filter(k=>k!==S.balance).reduce((a,k)=>a+A[k],0);
-  let bal = S.total - others;
-  if(bal<0){                       // trop grand : on plafonne la surface modifiée
-    if(edited){ A[edited] = Math.max(0, A[edited]+bal); bal = 0; }
-    else bal = 0;
-  }
-  A[S.balance] = bal;
+  const A=S.areas, keys=Object.keys(A), r2=x=>Math.round(x*100)/100;
+  const sum = ks => ks.reduce((a,k)=>a+A[k],0);
+  const target = (S.balance!=='auto' && S.balance!==edited && A[S.balance]!==undefined)
+    ? [S.balance] : keys.filter(k=>k!==edited);
+  const rest = keys.filter(k=>!target.includes(k));
+  let need = S.total - sum(rest);
+  if(need<0 && edited){ A[edited] = Math.max(0, A[edited]+need); need = S.total - sum(rest); }
+  need = Math.max(0, need);
+  const cur = sum(target);
+  let acc = 0;
+  target.forEach((k,i)=>{
+    A[k] = i===target.length-1 ? r2(need-acc) : r2(cur>0 ? A[k]*need/cur : need/target.length);
+    acc += A[k];
+  });
 }
 function render(){
   const r = compute();
   AREA_LABELS.forEach(([k])=>{ const el=document.querySelector(`[data-area="${k}"]`);
-    el.disabled = (k===S.balance); if(document.activeElement!==el) el.value = +S.areas[k].toFixed(2); });
+    if(document.activeElement!==el) el.value = +S.areas[k].toFixed(2); });
   if(document.activeElement!==$('total')) $('total').value = S.total;
   $('totalRent').textContent = eur(r.totalArea*S.ppm);
   const tot = r.final.reduce((a,b)=>a+b,0);
